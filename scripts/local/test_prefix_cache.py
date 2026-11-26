@@ -51,6 +51,20 @@ class PrefixesTest(unittest.TestCase):
         _, evicted = p.add([9] * 100)
         self.assertEqual(evicted, [keys[1]])
 
+    def test_longest_finds_the_stored_start_without_learning_and_seen_feeds_later_learning(self):
+        head = list(range(100))
+        p = Prefixes()
+        self.assertEqual(p.longest(head + [1]), (None, 0))
+        p.plan(head + [1]); p.plan(head + [2])
+        key, _ = p.add(head)
+        self.assertEqual(p.longest(head + [3, 4]), (key, 100))
+        self.assertEqual(p.longest(head), (None, 0))  # a prefix must leave something to run
+        self.assertEqual(p.longest([7] + head), (None, 0))
+        # A prompt served from a prepared state is still one that later prompts can share a start with.
+        longer = head + list(range(500, 600))
+        p.seen(longer + [8])
+        self.assertEqual(p.plan(longer + [9]), (key, 100, 200))
+
 
 if __name__ == '__main__':
     unittest.main()

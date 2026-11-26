@@ -11,11 +11,14 @@ from quality import quality_metadata
 
 
 class WorkerTests(unittest.TestCase):
-    def run_worker(self, language, extra_request=None, audio='AAAA', calls=None):
+    def run_worker(self, language, extra_request=None, audio='AAAA', calls=None, flags=(), engines=None):
         calls = [] if calls is None else calls
         class FakeEngine:
+            share_encoder = True
+
             def __init__(self, model):
-                pass
+                if engines is not None:
+                    engines.append(self)
 
             def warm(self):
                 pass
@@ -33,7 +36,7 @@ class WorkerTests(unittest.TestCase):
         request = json.dumps({'id': 'fixture', 'audio': audio, 'language': None, **(extra_request or {})}) + '\n'
         stdin = io.TextIOWrapper(io.BytesIO(request.encode()))
         stdout = io.StringIO()
-        with patch.object(sys, 'argv', ['worker.py', 'fake']), patch.object(sys, 'stdin', stdin), patch.object(sys, 'stdout', stdout):
+        with patch.object(sys, 'argv', ['worker.py', 'fake', *flags]), patch.object(sys, 'stdin', stdin), patch.object(sys, 'stdout', stdout):
             worker.main()
         return [json.loads(line) for line in stdout.getvalue().splitlines()]
 
@@ -46,6 +49,15 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(final['measurement']['recognitionClipped'])
         self.assertEqual(final['measurement']['quality'], quality_metadata())
         self.assertNotIn('text', final['measurement'])
+
+    def test_the_one_option_turns_the_shared_encoder_pass_off_and_any_other_is_refused(self):
+        engines = []
+        self.run_worker('ja', engines=engines)
+        self.assertTrue(engines[-1].share_encoder)
+        self.run_worker('ja', flags=['--separate-encoders'], engines=engines)
+        self.assertFalse(engines[-1].share_encoder)
+        with self.assertRaises(ValueError):
+            self.run_worker('ja', flags=['--context'])
 
     def test_production_rpc_cannot_enable_experiment_thresholds(self):
         with self.assertRaises(ValueError):

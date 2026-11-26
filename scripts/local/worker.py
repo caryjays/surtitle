@@ -15,6 +15,11 @@ def send(message):
 def main(engine_factory=Engine):
     # Factory injection is for the explicit offline experiment worker, never RPC/config input.
     engine = engine_factory(sys.argv[1])
+    # --separate-encoders: detection and decode each run the encoder, as before 2026-11-26. Replays set it to compare.
+    if any(flag != '--separate-encoders' for flag in sys.argv[2:]):
+        raise ValueError('Unknown worker option')
+    if sys.argv[2:]:
+        engine.share_encoder = False
     # Compile/warm inference before capture, not on the first audience utterance.
     engine.warm()
     send({'type': 'ready'})

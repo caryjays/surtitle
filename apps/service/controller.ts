@@ -351,21 +351,35 @@ export class Controller {
         else {
           // Snapshot ONLY earlier finalized rows at commit time. Never include future
           // turns or let later translations mutate an already queued request's context.
-          const preceding = this.rows.filter(r => r.final && !r.uncaptioned && r.sequence >= this.contextFloor && r.sequence < row!.sequence).slice(-4);
+          const preceding = this.preceding(row.sequence);
           if (trace) {
             trace.contextSequences = preceding.map(r => r.sequence);
             trace.contextMissingTranslations = preceding.filter(r => r.state !== 'ready' || !r.translation).length;
             trace.contextClippedRows = preceding.filter(r => r.original.length > 800 || (r.translation?.length ?? 0) > 800).length;
           }
-          const context = preceding.map(r => ({
-            // A translation still streaming is not context.
-            original: r.original.slice(0, 800), translation: r.state === 'ready' ? r.translation?.slice(0, 800) ?? null : null, source: r.source,
-          }));
-          this.queue.push({ row, mode: this.rowModes.get(row) ?? this.mode, context, epoch: this.epoch, queued: performance.now() });
+          this.queue.push({ row, mode: this.rowModes.get(row) ?? this.mode, context: this.contextOf(preceding), epoch: this.epoch, queued: performance.now() });
         }
       }
     }
     this.changed(); this.pump();
+  }
+  // The rows a row with this sequence takes its context from: the four finalized, captioned rows before it.
+  private preceding(sequence: number) {
+    return this.rows.filter(r => r.final && !r.uncaptioned && r.sequence >= this.contextFloor && r.sequence < sequence).slice(-4);
+  }
+  private contextOf(rows: Segment[]): TranslationContext {
+    // A translation still streaming is not context.
+    return rows.map(r => ({ original: r.original.slice(0, 800), translation: r.state === 'ready' ? r.translation?.slice(0, 800) ?? null : null, source: r.source }));
+  }
+  // With no translation running or waiting, the next row's request is known but for its text, if the talk goes on in the
+  // same language: its mode, the glossary and the rows before it. A translator that can use the idle time is told.
+  private prepare() {
+    const translator = this.options.translator;
+    if (!translator?.prepare || !this.translating || this.options.translationUnit === 'piece' || this.running.size || this.queue.length) return;
+    const open = this.rows.find(r => !r.final), before = this.preceding(Infinity);
+    const source = open && open.source !== 'unknown' ? open.source : before.at(-1)?.source;
+    if (!source || source === 'unknown') return;
+    translator.prepare({ mode: (open && this.rowModes.get(open)) ?? this.mode, glossary: this.terms.glossary, sourceLanguage: source, context: this.contextOf(before) });
   }
   private pump() {
     const pieces = this.options.translationUnit === 'piece';
@@ -445,7 +459,7 @@ export class Controller {
       }
     } finally {
       clearTimeout(timer); this.running.delete(abort);
-      if (job.epoch === this.epoch) { this.changed(); this.pump(); }
+      if (job.epoch === this.epoch) { this.changed(); this.pump(); this.prepare(); }
     }
   }
   // One request with the timeout and abort, diagnostics, and streamed text in a direction the result could take.

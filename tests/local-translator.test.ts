@@ -144,3 +144,46 @@ test('local translator streams text so far, each a new prefix, and still returns
   assert(partials.length > 3 && partials.every((p, i) => result.text.startsWith(p) && (i === 0 || p.length > partials[i - 1]!.length)));
   assert(partials.includes('[ja] say "'));
 });
+
+test('prepare sends the worker the start of the next request, everything before its text, and no request', async t => {
+  const sent: string[] = [];
+  const local = new LocalTranslator({ model: 'qwen3.5-4b-q4', pair: ['en', 'es'], prepare: true, workerFactory: () => {
+    const child = spawn(process.execPath, ['tests/fixtures/fake-translate-worker.mjs', 'normal'], { stdio: ['pipe', 'pipe', 'pipe'], env: {} });
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = ((chunk: string) => { sent.push(chunk); return write(chunk); }) as typeof child.stdin.write;
+    return child;
+  } });
+  t.after(() => local.close());
+  const context = [{ original: 'Hola a todos.', translation: 'Hello, everyone.', source: 'es' as const }, { original: 'Thanks.', translation: 'Gracias.', source: 'en' as const }];
+  const next = { mode: 'auto' as const, glossary: [{ term: 'Acme', translation: 'Acme' }], sourceLanguage: 'es' as const, context };
+  local.prepare(next);
+  assert.equal(sent.length, 0, 'nothing is sent before the worker runs');
+  await local.start();
+  local.prepare(next);
+  await local.translate({ ...next, text: 'Dice "hola" otra vez.' }, new AbortController().signal);
+  const [prepare, request] = sent.map(line => JSON.parse(line));
+  assert.deepEqual(Object.keys(prepare).sort(), ['prepare', 'system', 'user']);
+  assert.equal(prepare.system, request.system);
+  assert(request.user.startsWith(prepare.user) && prepare.user.endsWith('"text":"'), 'the prepared start is the request up to its text');
+  // The start is as the request is directed: Spanish to English, with only the Spanish row as context.
+  assert.equal(JSON.parse(request.user).mode, 'es-en');
+  assert.deepEqual(JSON.parse(request.user).context, [context[0]]);
+});
+test('prepare sends nothing unless it is turned on, with the prompt cache off, or while a request is waiting', async t => {
+  for (const options of [{}, { prepare: true, promptCache: false }, { prepare: true }]) {
+    const sent: string[] = [];
+    const local = new LocalTranslator({ model: 'qwen3.5-4b-q4', ...options, workerFactory: () => {
+      const child = spawn(process.execPath, ['tests/fixtures/fake-translate-worker.mjs', 'slow'], { stdio: ['pipe', 'pipe', 'pipe'], env: {} });
+      const write = child.stdin.write.bind(child.stdin);
+      child.stdin.write = ((chunk: string) => { sent.push(chunk); return write(chunk); }) as typeof child.stdin.write;
+      return child;
+    } });
+    t.after(() => local.close());
+    await local.start();
+    const running = Object.keys(options).length === 1 ? local.translate(input('one'), new AbortController().signal) : null;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    local.prepare({ mode: 'auto', glossary: [], sourceLanguage: 'en', context: [] });
+    await running;
+    assert.equal(sent.filter(line => 'prepare' in JSON.parse(line)).length, 0);
+  }
+});

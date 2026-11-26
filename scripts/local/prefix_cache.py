@@ -40,6 +40,17 @@ class Prefixes:
         # A longer shared start is worth storing only when it adds a real stretch to what is stored already.
         return best, best_length, learn if learn >= best_length + MIN_PREFIX else 0
 
+    def longest(self, tokens):
+        """(key, length) of the longest stored prefix the tokens start with, or (None, 0). Changes nothing."""
+        tokens = list(tokens)
+        length, key = max(((len(p), key) for key, p in self.stored.items() if len(p) < len(tokens) and tokens[:len(p)] == p),
+                          default=(0, None))
+        return key, length
+
+    def seen(self, tokens):
+        """Records a prompt served some other way, so later prompts can still learn a start they share with it."""
+        self.recent = (self.recent + [list(tokens)])[-RECENT:]
+
     def add(self, tokens):
         """Stores a prefix and returns (key, evicted keys)."""
         key, self.next = self.next, self.next + 1

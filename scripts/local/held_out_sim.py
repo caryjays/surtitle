@@ -17,6 +17,14 @@ Variants:
   --left S        start each decode window up to S seconds early, over audio already locked or between stretches, and
                   keep only the text after it; not combined with --loop
   --language L    a forced direction instead of Auto
+  --encoders separate   detect the language over the audio followed by silence and encode again for the decode, as the
+                  live worker did before 2026-11-26; without it, one encoder pass serves both, as live
+  --context S     encode only the audio and S seconds of the padding after it, in place of Whisper's whole 30 s input
+  --interval S    new audio between decodes, in place of the live 1 s
+  --lock fresh-length   the adapter's freshLengthClose: a decode whose settled segments take the row to its length limit
+                  locks them without waiting for the next decode to agree
+  --lock prefix   a decode locks its settled segments at once when the decode before it agreed with all of its own text
+                  but the last few characters, so only the newest second of a segment is heard once
 
 Decodes are cached per recording and variant under .local/experiments/held-out-sim/, with the rows each variant produced.
 Prints counts and rates only. No API or .env use.
@@ -34,6 +42,8 @@ import language_sim
 from language_sim import FORCE, INTERVAL, KEEP, MAX_ROW, MIN_WINDOW, NOISE, RATE, SENTENCE_ROW, hypothesis, join, stable_prefix
 
 PAIR = ('ja', 'en')
+# --lock prefix: how many characters at the end of the earlier decode's text may differ from the newer decode's.
+PREFIX_TAIL = {'word': 12, 'character': 4}
 OUT = ROOT / '.local/experiments/held-out-sim'
 FRAME = RATE // 20  # 50 ms
 LEVEL, PEAK = 0.1, 0.99
@@ -130,6 +140,12 @@ class Decoder:
         import mlx.core as mx
         import mlx_whisper
         from quality import accepted_segments
+        engine.encoder.margin = self.args.context or None
+        self.probs = None
+        if language is None and self.args.encoders != 'separate':
+            # As the live worker: detection over the decode's own input, so one encoder pass serves both.
+            self.probs = engine.languages(audio)
+            language = max(self.probs, key=self.probs.get)
         result = mlx_whisper.transcribe(audio, path_or_hf_repo=str(engine.path), language=language, task='transcribe',
                                         condition_on_previous_text=False, verbose=None, word_timestamps=False, fp16=True,
                                         initial_prompt=prompt, **({'temperature': 0.0} | options))
@@ -189,6 +205,7 @@ class Decoder:
             return {'segments': [], 'language': language or 'unknown', 'seconds': time.perf_counter() - start, 'logprob': None,
                     'speech': False, 'repetition': 0, 'recovered': 0, 'retried': 0}
         result, kept, rejected, quality = self.filtered(engine, audio, language, prompt, skip)
+        probs = self.probs
         repetition, recovered = quality['repetitionDrops'], 0
         if repetition and self.args.loop:
             again = self.recover(engine, audio, language, prompt, result, kept, rejected, quality)
@@ -196,7 +213,7 @@ class Decoder:
             result, kept, rejected, quality = again
         retried = 0
         if language is None and kept and result.get('language') not in PAIR:
-            retry = pair_retry_language(engine.detect(audio), PAIR)
+            retry = pair_retry_language(probs if probs is not None else engine.detect(audio), PAIR)
             if retry:
                 again, kept2, rejected2, quality2 = self.filtered(engine, audio, retry, prompt, skip)
                 if kept2 and script_matches(''.join(s['text'] for s in kept2), retry):
@@ -234,7 +251,21 @@ def stretch(decoder, audio, a, b, clock, stats, context, prompt_chars, fixed=Non
             stats['gateRejects'] += not d['speech']
             clock = start + d['seconds']
             window_ms = (until - win) / RATE * 1000
-            count, forced = language_sim.lock_count(segments, stable_prefix(previous, hypothesis(segments)), window_ms, final)
+            agreed = stable_prefix(previous, hypothesis(segments))
+            count, forced = language_sim.lock_count(segments, agreed, window_ms, final)
+            if decoder.args.lock and not final and not forced and segments:
+                settled, _ = language_sim.lock_count(segments, hypothesis(segments), window_ms, False)
+                if decoder.args.lock == 'prefix':
+                    # The decode before, cut about a second earlier, could not hold a segment's end; it confirms the rest.
+                    loose_tail = PREFIX_TAIL['word' if (row['language'] or language) == 'en' else 'character']
+                    confirmed = previous and len(previous) - len(agreed) <= loose_tail
+                    while settled > count and not (confirmed and len(hypothesis(segments[:settled - 1])) < len(agreed)):
+                        settled -= 1
+                elif row['audio'] + (segments[settled - 1]['endMs'] / 1000 if settled else 0) < MAX_ROW:
+                    settled = 0
+                if settled > count:
+                    count = settled
+                    stats['singleLocks'] += 1
             if count and after_noise and (d['logprob'] is None or d['logprob'] < NOISE_CONFIRM):
                 count = 0
                 stats['unconfirmed'] += 1
@@ -291,7 +322,9 @@ def stretch(decoder, audio, a, b, clock, stats, context, prompt_chars, fixed=Non
 
 
 def variant_name(args):
-    return '+'.join(filter(None, ['live', args.gain and f'gain-{args.gain}', args.norm and f'norm-{args.norm}',
+    return '+'.join(filter(None, ['live', args.encoders != 'separate' and 'shared', args.context and f'context{args.context}',
+                                  args.interval != 1.0 and f'interval{args.interval}', args.lock and f'lock-{args.lock}',
+                                  args.gain and f'gain-{args.gain}', args.norm and f'norm-{args.norm}',
                                   args.loop and f'loop-{args.loop}', args.prompt and f'prompt{args.prompt}',
                                   args.settle != 0.5 and f'settle{args.settle}', args.silence != 700 and f'silence{args.silence}',
                                   args.left and f'left{args.left}',
@@ -322,8 +355,13 @@ def main():
     parser.add_argument('--silence', type=int, default=700, help='quiet that closes a stretch, in ms; live is 700')
     parser.add_argument('--left', type=float, default=0.0, help='seconds of already locked audio decoded again before each window')
     parser.add_argument('--language', choices=PAIR, help='a forced direction instead of Auto')
+    parser.add_argument('--encoders', choices=['shared', 'separate'], default='shared')
+    parser.add_argument('--context', type=float, default=0.0, help='seconds of padding encoded after the audio; 0 encodes all 30 s, as live')
+    parser.add_argument('--lock', choices=['fresh-length', 'prefix'])
+    parser.add_argument('--interval', type=float, default=1.0, help='seconds of new audio between decodes; live is 1')
     args = parser.parse_args()
-    language_sim.SETTLE = args.settle
+    global INTERVAL
+    language_sim.SETTLE, INTERVAL = args.settle, args.interval
     folder, entries = held_out(args.manifest, PAIR)
     wanted = args.talks.split(',')
     name = variant_name(args)
@@ -340,7 +378,7 @@ def main():
             audio = agc(raw, FRAME).astype(np.float32)
         decoder = Decoder(entry['id'], args)
         stats = {key: 0 for key in ('decodes', 'repetitionDecodes', 'recovered', 'pairRetries', 'gateRejects', 'otherDrops', 'unconfirmed',
-                                    'forcedLocks', 'skips', 'trims', 'emptyCloses')} | {'lostSeconds': 0.0, 'lags': [], 'tails': [], 'speculation': {}, 'speculationSaved': []}
+                                    'forcedLocks', 'singleLocks', 'skips', 'trims', 'emptyCloses')} | {'lostSeconds': 0.0, 'lags': [], 'tails': [], 'speculation': {}, 'speculationSaved': []}
         rows, clock, context = [], 0.0, ['']
         spans = stretches(audio, args.silence)
         for a, b in spans:

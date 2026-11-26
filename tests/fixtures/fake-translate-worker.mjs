@@ -30,6 +30,7 @@ function next() {
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
   if (message.cancel) { cancelled.add(message.cancel); return; }
+  if (message.prepare) return; // the real worker computes ahead and sends nothing
   if (behavior === 'crash-once' && ++requests === 1 && !process.env.SECOND) process.exit(1);
   queue.push(message); next();
 });

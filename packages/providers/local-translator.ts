@@ -12,7 +12,8 @@ const Reply = z.discriminatedUnion('type', [
   z.object({ type: z.literal('cancelled'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('partial'), id: z.string().uuid(), text: z.string().max(16_000) }).strict(),
   z.object({ type: z.literal('result'), id: z.string().uuid(), text: z.string().max(16_000), inferenceMs: z.number().nonnegative().max(600_000),
-    promptTokens: z.number().int().nonnegative(), generationTokens: z.number().int().nonnegative(), finish: z.string().max(20) }).strict(),
+    promptTokens: z.number().int().nonnegative(), generationTokens: z.number().int().nonnegative(), finish: z.string().max(20),
+    cachedTokens: z.number().int().nonnegative().optional(), firstTokenMs: z.number().nonnegative().max(600_000).optional() }).strict(),
 ]);
 type Result = Extract<z.infer<typeof Reply>, { type: 'result' }>;
 // Pinned in scripts/local/translators.json.
@@ -27,9 +28,15 @@ export type LocalTranslatorOptions = {
   replyOpening?: boolean;
   // When the direction is known, writing the target language's profile lists as foreign cannot be generated. On unless false.
   scriptGuard?: boolean;
-  // Per-request generation timing, for the eval and the service's diagnostics. Never text.
-  onTiming?: (timing: { inferenceMs: number; promptTokens: number; generationTokens: number }) => void;
+  // Compute the start of the next request, everything before its text, ahead of it. Off unless true, an experiment that
+  // only replays set, and only with promptCache: replies can differ in wording from those of a request read in one pass.
+  prepare?: boolean;
+  // Per-request generation timing, for the eval and the service's diagnostics. Never text. cachedTokens: prompt tokens
+  // whose model state was reused; firstTokenMs: from the worker starting the request to its first generated token.
+  onTiming?: (timing: { inferenceMs: number; promptTokens: number; generationTokens: number; cachedTokens?: number; firstTokenMs?: number }) => void;
 };
+// Stands where a request's text will be while its start is prepared; the worker is sent what comes before it.
+const TEXT_MARK = '\u0001surtitle-text\u0001';
 
 // A translation model on this Mac behind a stdio worker: no port, no network, no key. One request generates at a time;
 // the rest wait in the worker's queue. A worker that exits is started again by the next request.
@@ -84,17 +91,33 @@ export class LocalTranslator implements Translator {
     });
     return this.starting;
   }
-  async translate(input: TranslationInput, signal: AbortSignal, diagnostic?: (value: TranslationDiagnostic) => void,
-    partial?: (value: PartialTranslation) => void) {
+  // The request as the worker is asked it: its direction and the context rows it carries.
+  private direct(input: TranslationInput, pair: Pair): TranslationInput {
     // A 4B model given Auto often rewrites the source in its own language instead of translating it. In Auto, the
     // recognizer's language of the pair sets the direction; with no such language the model still decides.
-    const pair = this.options.pair ?? DEFAULT_PAIR;
     const source = input.mode === 'auto' && input.sourceLanguage && inPair(pair, input.sourceLanguage) ? input.sourceLanguage : null;
     // Two languages in one script: right after the speech switches language, context rows going the other way pull the
     // model into answering in the source language or calling it unknown, so only rows of this row's language are sent.
     const oneScript = profile(pair[0]).scoring === profile(pair[1]).scoring;
     const context = source && oneScript && input.context ? input.context.filter(row => row.source === source) : input.context;
-    const directed = source ? { ...input, mode: `${source}-${pair.find(l => l !== source)}`, ...(context ? { context } : {}) } : input;
+    return source ? { ...input, mode: `${source}-${pair.find(l => l !== source)}`, ...(context ? { context } : {}) } : input;
+  }
+  // The request expected next, without its text: the worker computes the model state for everything before the text while
+  // nothing waits on it, so the request itself has only its text left to read. A guess that turns out wrong, a row in the
+  // other language or with other context, costs the request nothing: it is served as if this had not been called.
+  prepare(input: Omit<TranslationInput, 'text'>) {
+    if (!this.options.prepare || this.options.promptCache === false || !this.worker || this.pending.size) return;
+    const pair = this.options.pair ?? DEFAULT_PAIR;
+    let system: string, user: string;
+    try { ({ system, user } = chatMessages(this.direct({ ...input, text: TEXT_MARK }, pair), this.options.instructions, pair, this.options.script)); } catch { return; }
+    const mark = JSON.stringify(TEXT_MARK).slice(1, -1), cut = user.lastIndexOf(mark);
+    if (cut < 0 || user.slice(cut + mark.length) !== '"}') return;
+    this.worker.stdin.write(JSON.stringify({ prepare: randomUUID(), system, user: user.slice(0, cut) }) + '\n');
+  }
+  async translate(input: TranslationInput, signal: AbortSignal, diagnostic?: (value: TranslationDiagnostic) => void,
+    partial?: (value: PartialTranslation) => void) {
+    const pair = this.options.pair ?? DEFAULT_PAIR;
+    const directed = this.direct(input, pair);
     try { await this.start(); } catch { diagnostic?.({ response: 'network-error' }); throw new Error('local translation unavailable'); }
     if (signal.aborted) throw new Error('cancelled');
     const first = await this.ask(directed, pair, signal, diagnostic, partial);
@@ -128,7 +151,8 @@ export class LocalTranslator implements Translator {
       const avoid = this.options.scriptGuard !== false && direction ? profile(direction[2]!).foreign : undefined;
       worker.stdin.write(JSON.stringify({ id, system, user, maxTokens: this.options.maxTokens ?? 512, ...opening, ...(avoid ? { avoid } : {}) }) + '\n');
     });
-    this.options.onTiming?.({ inferenceMs: result.inferenceMs, promptTokens: result.promptTokens, generationTokens: result.generationTokens });
+    this.options.onTiming?.({ inferenceMs: result.inferenceMs, promptTokens: result.promptTokens, generationTokens: result.generationTokens,
+      cachedTokens: result.cachedTokens, firstTokenMs: result.firstTokenMs });
     if (result.finish === 'length') { diagnostic?.({ response: 'incomplete', outputTokenLimitReached: true }); throw new Error('incomplete translation'); }
     try {
       const translation = Translation.parse(extractObject(result.text));

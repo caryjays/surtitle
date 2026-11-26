@@ -359,3 +359,21 @@ test('a partial row carries its agreed length only while it exceeds the locked o
   h.streams[0]!.emit({ type: 'final', id: 'a', text: 'one two three four.', language: 'en' });
   assert.deepEqual([row().stable, row().agreed], [undefined, undefined]);
 });
+
+test('with nothing running or waiting, the translator is told the start of the next row\'s request', async t => {
+  const { controller, requests, final, prepared } = harness(); t.after(() => controller.dispose()); await controller.start('auto');
+  final('a', 'First row.'); final('b', 'Second row.');
+  await tick();
+  assert.equal(requests.length, 2);
+  requests[0]!.result.resolve(ja); await tick();
+  assert.equal(prepared.length, 0, 'the second row is still translating');
+  requests[1]!.result.resolve({ source: 'en', target: 'ja', text: '二行目。' }); await tick();
+  assert.equal(prepared.length, 1);
+  assert.deepEqual(prepared[0], { mode: 'auto', glossary: [], sourceLanguage: 'en', context: [
+    { original: 'First row.', translation: 'こんにちは', source: 'en' }, { original: 'Second row.', translation: '二行目。', source: 'en' }] });
+  // The row that follows asks with exactly that context, so what was prepared is the start of its request.
+  final('c', 'Third row.'); await tick();
+  const { text, ...start } = requests[2]!.input;
+  assert.equal(text, 'Third row.');
+  assert.deepEqual({ ...start, sourceLanguage: 'en' }, prepared[0]);
+});

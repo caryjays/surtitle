@@ -35,6 +35,9 @@ export type LocalOptions = {
   // Replays only, off as live: a rolling decode whose settled segments would take the row to rows.maxMs locks them all and
   // closes the row on them, without waiting for the next decode to agree on them.
   freshLengthClose?: boolean;
+  // Replays only, off as live: in Auto the worker runs the encoder for language detection and again for the decode, as
+  // before 2026-11-26. Live, one pass serves both.
+  separateEncoders?: boolean;
   previewIntervalMs?: number; glossary?: Glossary; calibrationMs?: number;
   startupTimeoutMs?: number; inferenceTimeoutMs?: number;
   workerFactory?: () => ChildProcessWithoutNullStreams;
@@ -175,7 +178,7 @@ export class LocalTranscriber implements Transcriber {
       this.resolveConnect = resolve; this.rejectConnect = () => reject(new Error('Local inference unavailable'));
       // No .env, API key, HF token, PYTHONPATH or arbitrary parent environment reaches the worker.
       this.worker = this.options.workerFactory?.() ?? spawn(this.options.python ?? '.local/venv/bin/python',
-        ['-u', 'scripts/local/worker.py', this.options.model], {
+        ['-u', 'scripts/local/worker.py', this.options.model, ...(this.options.separateEncoders ? ['--separate-encoders'] : [])], {
           env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'en_US.UTF-8',
             HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1', PYTHONUNBUFFERED: '1' },
           stdio: ['pipe', 'pipe', 'pipe'],

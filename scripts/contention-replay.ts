@@ -35,6 +35,10 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   'fresh-length': { type: 'boolean', default: false },
   // Make the local model generate its reply's opening, as before 2026-11-18; live gives it when the direction is known.
   'no-opening': { type: 'boolean', default: false },
+  // In Auto, run the encoder for detection and again for the decode, as before 2026-11-26; live shares one pass.
+  'separate-encoders': { type: 'boolean', default: false },
+  // Compute the start of the next translation request ahead of it, while no translation runs; off, as live.
+  prepare: { type: 'boolean', default: false },
 } });
 const [sentenceMs, maxMs, clause] = values.rows!.split(',');
 const rows = { sentenceMs: Number(sentenceMs), maxMs: Number(maxMs), clauseMs: clause === 'off' ? null : Number(clause) };
@@ -53,7 +57,7 @@ if (!values.out || !positionals.length || !['local', 'off', 'anthropic'].include
   || ![cadence.intervalMs, cadence.settleMs].every(ms => Number.isInteger(ms) && ms >= 300 && ms <= 3000)
   || !['row', 'piece'].includes(values.units!) || !(pauseMs === null || (Number.isInteger(pauseMs) && pauseMs >= 100 && pauseMs <= 650))
   || !(holdMs === null || (Number.isInteger(holdMs) && holdMs >= 100 && holdMs <= 3000)) || (holdMs !== null && values.translate !== 'local')) {
-  console.error('Usage: --translate local|off|anthropic [--paid] [--model <local model, or claude-* for anthropic>] [--rows sentence,max,clause|off] [--cadence interval,settle] [--pause ms|off] [--hold ms|off] [--fresh-length] [--no-opening] [--units row|piece] [--no-prompt-cache] [--review <file>] --out <diagnostics.json> <audio>...'); process.exit(2);
+  console.error('Usage: --translate local|off|anthropic [--paid] [--model <local model, or claude-* for anthropic>] [--rows sentence,max,clause|off] [--cadence interval,settle] [--pause ms|off] [--hold ms|off] [--fresh-length] [--no-opening] [--separate-encoders] [--prepare] [--units row|piece] [--no-prompt-cache] [--review <file>] --out <diagnostics.json> <audio>...'); process.exit(2);
 }
 const CALIBRATION_MS = 1500;
 let pair: Pair; let script: Script | null;
@@ -74,14 +78,15 @@ const holdRolls = () => {
   return waiting.size > 0;
 };
 const usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
-const translator = values.translate === 'local' ? new (holdMs === null ? LocalTranslator : HoldingTranslator)({ model: model as LocalTranslationModel, promptCache: !values['no-prompt-cache'], pair, script, replyOpening: !values['no-opening'] })
+const translator = values.translate === 'local' ? new (holdMs === null ? LocalTranslator : HoldingTranslator)({ model: model as LocalTranslationModel, promptCache: !values['no-prompt-cache'], pair, script, replyOpening: !values['no-opening'], prepare: values.prepare })
   : cloud ? new AnthropicTranslator({ key: process.env.ANTHROPIC_API_KEY!.trim(), model, effort: 'none', pair, script,
     onUsage: u => { usage.requests++; usage.inputTokens += u.inputTokens; usage.outputTokens += u.outputTokens; } }) : null;
 if (translator instanceof LocalTranslator) await translator.start();
 const controller = new Controller({ pair, script, backend: 'replay', processing: cloud ? 'local-audio-cloud-text' : translator ? 'local-audio-local-text' : 'local-only', sessionLimitMs: null,
   glossary: [], termSets: [await loadGlossary(EXAMPLE_GLOSSARY, 'Example')], translator, segmentation: 'rolling', translationUnit: values.units as 'row' | 'piece',
   transcriber: localTranscriberFactory({ model: 'turbo-q4', segmentation: 'rolling', calibrationMs: CALIBRATION_MS, rows, cadence, pauseMs,
-    ...(holdMs === null ? {} : { holdRolls }), ...(values['fresh-length'] ? { freshLengthClose: true } : {}) }) });
+    ...(holdMs === null ? {} : { holdRolls }), ...(values['fresh-length'] ? { freshLengthClose: true } : {}),
+    ...(values['separate-encoders'] ? { separateEncoders: true } : {}) }) });
 // Collected as rows change: a snapshot holds only the latest rows. Keyed by recording and sequence.
 // heard: the recognizer's language when the row closed, before an unresolved reply sets the row's source to unknown.
 const review = new Map<string, { recording: number; sequence: number; original: string; translation: string | null; state: string;

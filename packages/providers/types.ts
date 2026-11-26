@@ -42,6 +42,9 @@ export interface Translator {
   // partial: translators that stream report the text so far; the returned translation is still the only validated one.
   translate(input: TranslationInput, signal: AbortSignal, diagnostic?: (value: TranslationDiagnostic) => void,
     partial?: (value: PartialTranslation) => void): Promise<Translation>;
+  // The request expected next, known but for its text: a translator that can do part of the work ahead of the request may
+  // start on it. Never a request: it produces no translation and no failure.
+  prepare?(input: Omit<TranslationInput, 'text'>): void;
   // The session's pair or script changed; later requests are for it. A translator without this keeps the pair it was built
   // with.
   setPair?(pair: Pair, script?: Script | null): void;

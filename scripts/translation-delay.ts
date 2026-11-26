@@ -28,6 +28,9 @@ const { values } = parseArgs({ options: {
   hold: { type: 'string' },
   // An experiment, never a gate result unless it goes live: replay:contention --fresh-length.
   'fresh-length': { type: 'boolean', default: false },
+  // Also write each pair's rows, original and translation, to <folder>/<gate>.review.json, as replay:contention --review
+  // does, so recognition error can be scored from the same replays. Text of public talks: keep the folder ignored.
+  review: { type: 'string' },
 } });
 
 const ids = (file: string, language: string) =>
@@ -76,7 +79,7 @@ if (values.score) {
 const gates = values.gates!.split(',') as Gate[];
 const limit = values.talks === undefined ? null : Number(values.talks);
 if (!gates.length || gates.some(g => !GATES.includes(g)) || (limit !== null && !(Number.isInteger(limit) && limit >= 1))) {
-  console.error('Usage: pnpm gate:delay [--gates ja,es,fr,it,pt, or any of ja,es,fr,it,pt,zh,ko] [--talks <n per language, smoke only>] [--hold <ms>, experiment] [--fresh-length, experiment] | --score <run folder>'); process.exit(2);
+  console.error('Usage: pnpm gate:delay [--gates ja,es,fr,it,pt, or any of ja,es,fr,it,pt,zh,ko] [--talks <n per language, smoke only>] [--hold <ms>, experiment] [--fresh-length, experiment] [--review <ignored folder>] | --score <run folder>'); process.exit(2);
 }
 const plan = gates.map(gate => ({ gate, talks: talks(gate, limit) }));
 const missing = plan.flatMap(p => p.talks).filter(id => !existsSync(join(AUDIO, `${id}.wav`)));
@@ -89,6 +92,7 @@ const now = new Date(); const pad = (n: number) => String(n).padStart(2, '0');
 const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}T${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 const out = join('benchmarks/results', `delay-${limit === null ? '' : 'smoke-'}${values.hold ? `hold${values.hold}-` : ''}${values['fresh-length'] ? 'fresh-' : ''}${stamp}`);
 mkdirSync(out, { recursive: true });
+if (values.review) mkdirSync(values.review, { recursive: true });
 // Keeps the Mac from idle sleep while this process lives: a sleeping Mac ends a replay with an inference backlog.
 spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore', detached: true }).unref();
 const power = spawnSync('pmset', ['-g', 'batt'], { encoding: 'utf8' }).stdout.includes("'AC Power'") ? 'mains' : 'battery or unknown';
@@ -102,7 +106,8 @@ for (const { gate, talks: list } of plan) {
   run.pairs.push(entry); save();
   console.log(`Replaying ${entry.pair}: ${list.length} talks, about ${list.length * 6} min in real time; load ${entry.loadBefore.join(' ')}`);
   const replay = spawnSync('npx', ['tsx', 'scripts/contention-replay.ts', '--pair', entry.pair, '--translate', 'local',
-    '--out', join(out, `${gate}.json`), ...(values.hold ? ['--hold', values.hold] : []), ...(values['fresh-length'] ? ['--fresh-length'] : []), ...list.map(id => join(AUDIO, `${id}.wav`))], { stdio: 'inherit' });
+    '--out', join(out, `${gate}.json`), ...(values.hold ? ['--hold', values.hold] : []), ...(values['fresh-length'] ? ['--fresh-length'] : []),
+    ...(values.review ? ['--review', join(values.review, `${gate}.review.json`)] : []), ...list.map(id => join(AUDIO, `${id}.wav`))], { stdio: 'inherit' });
   entry.loadAfter = load(); entry.exit = replay.status; save();
   if (replay.status !== 0) console.error(`${entry.pair} replay failed; going on with the next pair.`);
 }

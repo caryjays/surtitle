@@ -144,6 +144,9 @@ PAIR_RETRY_SHARE = 0.2
 # language, noise decodes to a short stock word at about -1.0, which then agrees with the Auto decodes on either side; see
 # docs/log/2026-11-11-spanish-pilot.md.
 PAIR_RETRY_LOGPROB = -0.5
+# In Auto, the language detected over the decode's own input is used when its probability is at least this; a less sure
+# detection is made again as mlx-whisper makes it, at the cost of a second encoder pass.
+SHARED_DETECTION = 0.95
 
 
 def pair_retry_language(probs, pair):

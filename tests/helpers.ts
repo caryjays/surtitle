@@ -21,13 +21,15 @@ export function harness(extra: { translationTimeoutMs?: number; queueTtlMs?: num
   };
   // Each switch the translator heard: the pair, with the script when there is one.
   const translatorPairs: (Pair | [Pair, Script])[] = [];
+  // Each start of a next request the translator was told to prepare.
+  const prepared: Parameters<NonNullable<Translator['prepare']>>[0][] = [];
   const controller = new Controller({ transcriber: factory, translator: { translate(input, signal, _diagnostic, partial) {
     const result = deferred<Translation>(); requests.push({ input, signal, result, partial: partial! }); return result.promise;
-  }, setPair(pair, script) { translatorPairs.push(script ? [pair, script] : pair); } }, glossary: [], backend: 'Fake providers', ...extra });
+  }, prepare(input) { prepared.push(input); }, setPair(pair, script) { translatorPairs.push(script ? [pair, script] : pair); } }, glossary: [], backend: 'Fake providers', ...extra });
   let seq = 0;
   const begin = (id: string) => streams.at(-1)!.emit({ type: 'begin', id, sequence: seq++ });
   const final = (id: string, text = 'Hello') => { begin(id); streams.at(-1)!.emit({ type: 'final', id, text }); };
-  return { controller, streams, requests, begin, final, translatorPairs };
+  return { controller, streams, requests, begin, final, translatorPairs, prepared };
 }
 export const ja: Translation = { source: 'en', target: 'ja', text: 'こんにちは' };
 export const en: Translation = { source: 'ja', target: 'en', text: 'Hello' };
