@@ -90,7 +90,7 @@ Replays now count, per row, what a display that shows text early had of it; `pnp
 | held-it-7TqiEZn5uBE | 89% to 90% | 0.6 to 1.2 | 4.1% to 5.0% | never |
 | held-it-AILi62xo7j8 | 89% to 92% | 0.2 to 0.6 | 0.5% to 2.9% | never |
 
-Text shown early never ended inside a word in any pass, which is the first measurement on talks of the word rule extended to accented letters on 2026-11-23. Korean was not replayed with the counts. The prefix lock leaves these figures where they are.
+Text shown early never ended inside a word in any pass, which is the first measurement on talks of the word rule extended to accented letters on 2026-11-23. The counts for every language, Korean among them, are in [the seven-pair run](2026-11-26-translation-delay-seven-pairs.md). The prefix lock leaves these figures where they are.
 
 ## Commands
 

@@ -70,7 +70,7 @@ Three talks stay within a point either way. On the third, both shared passes lac
 
 ## Standing
 
-The shared pass is live: the worker's default, in every profile. Not verified: a microphone session, and a gate run. The Japanese gate's recognition parts were last run with the old timing.
+The shared pass is live: the worker's default, in every profile. Not verified: a microphone session, and a gate run. The Japanese gate's recognition parts were last run with the old timing. [The seven-pair run](2026-11-26-translation-delay-seven-pairs.md) that followed has part 6 and recognition error for every pair.
 
 ## Commands
 

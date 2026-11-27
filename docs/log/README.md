@@ -87,6 +87,7 @@ Dated history. Entries are append-only and never rewritten. For how things are n
 | [2026-11-26-japanese-spacing.md](2026-11-26-japanese-spacing.md) | Japanese translations shown with no space between a Latin word or number and the Japanese beside it; counts over the stored read-through |
 | [2026-11-26-shared-encoder-pass.md](2026-11-26-shared-encoder-pass.md) | Auto ran Whisper's encoder twice per decode; one shared pass with a fallback when detection is unsure, compared window by window and in real time in both orders; live |
 | [2026-11-26-speed-experiments.md](2026-11-26-speed-experiments.md) | Not adopted: the translator reading its next request ahead, its fixed per-request cost, a shorter encoder window. A lock on one decode measured in the simulator and in real time. What a display shows early, counted per row |
+| [2026-11-26-translation-delay-seven-pairs.md](2026-11-26-translation-delay-seven-pairs.md) | Part 6 in all seven pairs with the shared pass: 45 of 46 talks pass, medians down about half a second, one pair replayed again after outside load; recognition beside the gate runs, two talks that lost text, and what a display showed in each language |
 | [2026-11-11-spanish-pilot.md](2026-11-11-spanish-pilot.md) | Spanish pilot: profile, public set, gate file and first real-time run; the non-speech row traced to two pair rules and fixed |
 
 ## Pre-wiki technical records, frozen 2026-10-26
