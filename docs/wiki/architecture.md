@@ -97,6 +97,7 @@ Operations: Start begins a fresh session. Pause finishes the current turn, waits
 | Local jobs | 1 active, 2 queued finals, 1 replaceable preview; 8 s queue expiry; 12 s inference deadline; 60 s startup |
 | Previews | every 3 s of turn audio in listen mode, two agreeing hypotheses; off in rolling mode |
 | Rolling mode | a decode per further 1 s of audio, one in flight; window under 29 s; forced lock at 25 s; rows close at 3 s with sentence punctuation or 8 s |
+| Language detection in Auto | over the decode's own input, sharing its encoder pass, when the most likely language is at 0.95 or more; otherwise made again over the audio followed by silence |
 | History | 60 rows and 60 turn traces |
 | Translation | queue 8, 8 s TTL, 2 concurrent, 12 s timeout, text 4,000 chars, context 4 rows × 800 + 800 chars, glossary 32 entries per set |
 | Session cap | none for local recognition; 25 min for cloud recognition |
