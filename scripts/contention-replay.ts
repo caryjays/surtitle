@@ -8,6 +8,7 @@ import { AnthropicTranslator } from '../packages/providers/anthropic.ts';
 import { EXAMPLE_GLOSSARY, loadGlossary } from '../apps/service/glossary.ts';
 import { HostProbe } from '../packages/providers/host-probe.ts';
 import { FRAME_BYTES, parsePairTag, type Pair, type Script } from '../packages/protocol/index.ts';
+import { loose } from '../packages/providers/rolling.ts';
 
 // Replays recordings in real time through the live controller with rolling recognition, with the local translator or
 // without it, and writes a diagnostics file in the control page's format for `pnpm diag:latency`. It measures what
@@ -33,6 +34,9 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   // A row that the newest decode's settled text takes to the length limit closes on that text, without waiting for the
   // next decode to agree on it; off, as live.
   'fresh-length': { type: 'boolean', default: false },
+  // A decode locks its settled segments at once when the decode before agreed with all of its own text but the last few
+  // characters, without waiting for the next decode; off, as live.
+  'prefix-lock': { type: 'boolean', default: false },
   // Make the local model generate its reply's opening, as before 2026-11-18; live gives it when the direction is known.
   'no-opening': { type: 'boolean', default: false },
   // In Auto, run the encoder for detection and again for the decode, as before 2026-11-26; live shares one pass.
@@ -57,7 +61,7 @@ if (!values.out || !positionals.length || !['local', 'off', 'anthropic'].include
   || ![cadence.intervalMs, cadence.settleMs].every(ms => Number.isInteger(ms) && ms >= 300 && ms <= 3000)
   || !['row', 'piece'].includes(values.units!) || !(pauseMs === null || (Number.isInteger(pauseMs) && pauseMs >= 100 && pauseMs <= 650))
   || !(holdMs === null || (Number.isInteger(holdMs) && holdMs >= 100 && holdMs <= 3000)) || (holdMs !== null && values.translate !== 'local')) {
-  console.error('Usage: --translate local|off|anthropic [--paid] [--model <local model, or claude-* for anthropic>] [--rows sentence,max,clause|off] [--cadence interval,settle] [--pause ms|off] [--hold ms|off] [--fresh-length] [--no-opening] [--separate-encoders] [--prepare] [--units row|piece] [--no-prompt-cache] [--review <file>] --out <diagnostics.json> <audio>...'); process.exit(2);
+  console.error('Usage: --translate local|off|anthropic [--paid] [--model <local model, or claude-* for anthropic>] [--rows sentence,max,clause|off] [--cadence interval,settle] [--pause ms|off] [--hold ms|off] [--fresh-length] [--prefix-lock] [--no-opening] [--separate-encoders] [--prepare] [--units row|piece] [--no-prompt-cache] [--review <file>] --out <diagnostics.json> <audio>...'); process.exit(2);
 }
 const CALIBRATION_MS = 1500;
 let pair: Pair; let script: Script | null;
@@ -86,7 +90,7 @@ const controller = new Controller({ pair, script, backend: 'replay', processing:
   glossary: [], termSets: [await loadGlossary(EXAMPLE_GLOSSARY, 'Example')], translator, segmentation: 'rolling', translationUnit: values.units as 'row' | 'piece',
   transcriber: localTranscriberFactory({ model: 'turbo-q4', segmentation: 'rolling', calibrationMs: CALIBRATION_MS, rows, cadence, pauseMs,
     ...(holdMs === null ? {} : { holdRolls }), ...(values['fresh-length'] ? { freshLengthClose: true } : {}),
-    ...(values['separate-encoders'] ? { separateEncoders: true } : {}) }) });
+    ...(values['separate-encoders'] ? { separateEncoders: true } : {}), ...(values['prefix-lock'] ? { prefixLock: true } : {}) }) });
 // Collected as rows change: a snapshot holds only the latest rows. Keyed by recording and sequence.
 // heard: the recognizer's language when the row closed, before an unresolved reply sets the row's source to unknown.
 const review = new Map<string, { recording: number; sequence: number; original: string; translation: string | null; state: string;
@@ -96,6 +100,29 @@ let recording = 0;
 type Event = Record<string, unknown> & { type: string; atMs: number };
 const events: Event[] = []; const origin = Date.now();
 const seen = new Map<string, string>();
+// What a display that shows text early had of each open row, the overlay's default: locked text and the tail three
+// decodes agree on. Counted per row and written as one `shown` event when the row closes, counts only: how often the
+// text shown grew, how often shown words then changed, in letters and digits and not case, spacing or punctuation, and
+// how often it ended inside a word that the row's text went on with.
+const shown = new Map<string, { text: string; updates: number; changes: number; changedChars: number; midWord: number }>();
+const WORD_CHAR = /^(?![\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}])[\p{L}\p{M}\p{N}]$/u;
+function track(key: string, text: string, whole: string, final: boolean) {
+  const row = shown.get(key) ?? { text: '', updates: 0, changes: 0, changedChars: 0, midWord: 0 };
+  shown.set(key, row);
+  if (text === row.text) return row;
+  const before = loose(row.text), after = loose(text);
+  if (!after.startsWith(before)) {
+    let same = 0;
+    while (same < before.length && same < after.length && before[same] === after[same]) same++;
+    row.changes++; row.changedChars += before.length - same;
+  }
+  if (!final) {
+    row.updates++;
+    if (text.length < whole.length && WORD_CHAR.test(text.at(-1) ?? '') && WORD_CHAR.test(whole[text.length] ?? '')) row.midWord++;
+  }
+  row.text = text;
+  return row;
+}
 // Host load beside the replay, as the console's health events carry it, so diag:latency can show it per minute. Its
 // "ours" group is this process's children: the recognizer and translator workers.
 const hostProbe = process.platform === 'darwin' ? new HostProbe() : undefined;
@@ -114,6 +141,15 @@ controller.subscribe(() => {
     const meta = { sequence: row.sequence, final: row.final, state: row.state, originalChars: row.original.length, translationChars: row.translation?.length ?? 0 };
     const key = `r${row.sequence}`; const value = JSON.stringify(meta);
     if (seen.get(key) !== value) { seen.set(key, value); events.push({ type: 'segment', atMs, row: meta }); }
+    const shownKey = `${recording}:${row.sequence}`;
+    if (!row.uncaptioned && !seen.has(`f${row.sequence}`)) {
+      const counts = track(shownKey, row.final ? row.original : row.original.slice(0, row.agreed ?? row.stable ?? row.original.length), row.original, row.final);
+      if (row.final) {
+        seen.set(`f${row.sequence}`, '1');
+        events.push({ type: 'shown', atMs, shown: { sequence: row.sequence, updates: counts.updates, changes: counts.changes, changedChars: counts.changedChars,
+          midWord: counts.midWord, chars: loose(row.original).length } });
+      }
+    }
     if (values.review) {
       const key = `${recording}:${row.sequence}`;
       const heard = review.get(key)?.heard ?? (row.final ? row.source : null);

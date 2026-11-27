@@ -8,7 +8,6 @@ os.environ['HF_HUB_DISABLE_IMPLICIT_TOKEN'] = '1'
 os.environ['TOKENIZERS_PARALLELISM'] = 'false'
 
 import mlx.core as mx
-import mlx.nn as nn
 import mlx_whisper
 from mlx_whisper.transcribe import ModelHolder
 import numpy as np
@@ -21,43 +20,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SharedEncoder:
-    """Whisper's encoder, keeping its last result. A window's language detection, its decode and a pair retry then share
-    one pass when they are given the same input, instead of running one each; any other input is computed as before.
-
-    margin, an experiment and None live: seconds of the padding after the audio that are still encoded. Whisper encodes
-    30 s whatever the audio's length; with a margin, the frames of zeros past it are left out and the decoder reads a
-    shorter encoding. Only offline experiments set it."""
+    """Whisper's encoder, keeping its results for the last inputs. A window's language detection, its decode and a pair
+    retry then share one pass when they are given the same input, instead of running one each; any other input is
+    computed as before."""
 
     KEPT = 2  # the decode's input, and the one mlx-whisper's own detection reads when the worker falls back to it
 
     def __init__(self, encoder):
-        self.encoder, self.kept, self.margin = encoder, [], None
+        self.encoder, self.kept = encoder, []
 
     def __call__(self, mel):
         for seen, features in self.kept:
             if seen.shape == mel.shape and seen.dtype == mel.dtype and mx.array_equal(seen, mel).item():
                 return features
-        features = self.encoder(mel) if self.margin is None else self.short(mel)
+        features = self.encoder(mel)
         mx.eval(features)
         self.kept = [(mel, features), *self.kept][:self.KEPT]
         return features
-
-    def forget(self):
-        self.kept = []
-
-    def short(self, mel):
-        """The encoder over the audio and margin seconds of the zeros after it, in place of the whole 30 s input."""
-        used = np.flatnonzero(np.array(mx.any(mel != 0, axis=(0, 2))))
-        frames = min(mel.shape[1], (int(used[-1]) + 1 if len(used) else 0) + round(self.margin * 100))
-        frames += frames % 2
-        if frames >= mel.shape[1]:
-            return self.encoder(mel)
-        e = self.encoder
-        x = nn.gelu(e.conv2(nn.gelu(e.conv1(mel[:, :frames]))))
-        x = x + e._positional_embedding[:x.shape[1]]
-        for block in e.blocks:
-            x, _, _ = block(x)
-        return e.ln_post(x)
 
     def __getattr__(self, name):
         return getattr(self.encoder, name)

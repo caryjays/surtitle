@@ -7,7 +7,7 @@ import type { Transcriber, TranscriberFactory } from './types.ts';
 import { TurnDetector } from './turns.ts';
 import { inScript } from './script.ts';
 import { isRepetitiveTranscript } from './quality.ts';
-import { ROLLING, agreedRest, agreedTail, endsSentence, hypothesis, isStockPhrase, joinText, lockCount, stablePrefix, tailAfterAgreed, type WorkerSegment } from './rolling.ts';
+import { ROLLING, agreedRest, agreedTail, endsSentence, hypothesis, isStockPhrase, joinText, lockCount, prefixLockCount, stablePrefix, tailAfterAgreed, type WorkerSegment } from './rolling.ts';
 
 const Reply = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),
@@ -35,6 +35,9 @@ export type LocalOptions = {
   // Replays only, off as live: a rolling decode whose settled segments would take the row to rows.maxMs locks them all and
   // closes the row on them, without waiting for the next decode to agree on them.
   freshLengthClose?: boolean;
+  // Replays only, off as live: a rolling decode locks its settled segments at once when the decode before it agreed with
+  // all of its own text but the last few characters; see prefixLockCount in rolling.ts.
+  prefixLock?: boolean;
   // Replays only, off as live: in Auto the worker runs the encoder for language detection and again for the decode, as
   // before 2026-11-26. Live, one pass serves both.
   separateEncoders?: boolean;
@@ -312,7 +315,11 @@ export class LocalTranscriber implements Transcriber {
       ? lockCount(segments, hypothesis(segments), windowMs, false, this.cadence.settleMs) : undefined;
     const freshCloses = fresh !== undefined && fresh.count > locks.count && !fresh.forced
       && row.audioMs + segments[fresh.count - 1]!.endMs >= this.rows.maxMs;
-    const { count, forced } = unconfirmed ? { count: 0, forced: false } : freshCloses ? fresh : locks;
+    // prefixLock: the decode before confirms all but the end of a settled segment, which it was cut too early to hold.
+    const prefixed = this.options.prefixLock && !unconfirmed && !locks.forced
+      ? prefixLockCount(segments, stretch!.previous, agreement, windowMs, this.cadence.settleMs) : 0;
+    const { count, forced } = unconfirmed ? { count: 0, forced: false } : freshCloses ? fresh
+      : prefixed > locks.count ? { count: prefixed, forced: false } : locks;
     if (count) {
       settle();
       row.afterNoise = false;

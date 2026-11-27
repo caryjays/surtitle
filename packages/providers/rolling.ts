@@ -57,6 +57,21 @@ export function lockCount(segments: WorkerSegment[], stable: string, windowMs: n
   return { count, forced: false };
 }
 
+// prefixLock: how many characters at the end of the earlier decode's text may differ from the newer decode's: the word or
+// character it was cut inside.
+export const PREFIX_LOCK_CHARS = 4;
+// prefixLock, an experiment: how many leading segments one decode may lock without the next decode's agreement. The decode
+// before it, cut about a second earlier, could not hold a segment's end; when it agrees with this decode on all of its own
+// text but its last looseChars characters, the settled segments lock as far as that agreement reaches into them, so only
+// the newest second of a segment is heard once. A segment with none of its text in the agreement does not lock.
+export function prefixLockCount(segments: WorkerSegment[], previous: string, agreement: string, windowMs: number, settleMs = ROLLING.settleMs, looseChars = PREFIX_LOCK_CHARS) {
+  if (!previous.trim() || previous.trimEnd().length - agreement.length > looseChars) return 0;
+  let count = 0;
+  while (count < segments.length && segments[count]!.endMs <= windowMs - settleMs) count++;
+  while (count > 0 && hypothesis(segments.slice(0, count - 1)).length >= agreement.length) count--;
+  return count;
+}
+
 // Append locked text to a row, keeping a space between words that Whisper sometimes omits, in any script written with spaces.
 const JOIN_END = new RegExp(`(?:${WORD}|[.,!?;:'")»])$`, 'u');
 const JOIN_START = new RegExp(`^(?:${WORD}|["'(¿¡«])`, 'u');

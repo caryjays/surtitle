@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { LocalTranscriber, localTranscriberFactory, type LocalOptions } from '../packages/providers/local.ts';
 import { Controller } from '../apps/service/controller.ts';
-import { agreedRest, agreedTail, endsSentence, isStockPhrase, joinText, lockCount, stablePrefix, tailAfterAgreed } from '../packages/providers/rolling.ts';
+import { agreedRest, agreedTail, endsSentence, isStockPhrase, joinText, lockCount, prefixLockCount, stablePrefix, tailAfterAgreed } from '../packages/providers/rolling.ts';
 import { Snapshot, type TurnMeasurement } from '../packages/protocol/index.ts';
 import type { TranscriptEvent, Translator } from '../packages/providers/types.ts';
 
@@ -523,4 +523,38 @@ test('a Traditional session passes its script from the controller to the recogni
   await controller.pause(); await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(Snapshot.parse(controller.snapshot()).segments.map(row => row.original), ['發展這裡後來']);
   assert.deepEqual(inputs, ['發展這裡後來']);
+});
+
+test('prefixLock locks a settled segment on one decode only when the decode before confirms all but its own end', () => {
+  // The decode before was cut inside the first segment; this one holds its end and half a second more.
+  const segments = [{ endMs: 4000, text: ' One two three four.' }, { endMs: 4600, text: ' Five' }];
+  const previous = 'One two thr';
+  const agreement = stablePrefix(previous, 'One two three four. Five').trimEnd();
+  assert.equal(agreement, 'One two');
+  assert.equal(prefixLockCount(segments, previous, agreement, 4600), 1);
+  // Not while the segment's end is newer than the settle time, and never a segment the agreement does not reach into.
+  assert.equal(prefixLockCount(segments, previous, agreement, 4300), 0);
+  assert.equal(prefixLockCount([{ endMs: 2000, text: ' One two' }, { endMs: 4000, text: ' three four.' }, { endMs: 4600, text: ' Five' }], previous, agreement, 4600), 1);
+  // The decode before said something else beyond the allowance: nothing locks without a second agreeing decode.
+  assert.equal(prefixLockCount(segments, 'One two eleven', stablePrefix('One two eleven', 'One two three four. Five').trimEnd(), 4600), 0);
+  assert.equal(prefixLockCount(segments, '', '', 4600), 0);
+  const ja = [{ endMs: 4000, text: '今日は晴れです。' }, { endMs: 4600, text: '明日' }];
+  assert.equal(prefixLockCount(ja, '今日は晴', '今日は晴', 4600), 1);
+  assert.equal(prefixLockCount(ja, '今日は雨が降りそう', '今日は', 4600), 0);
+});
+test('with prefixLock, agreeing speech closes no later and with the same text, and speech no two decodes agree on locks nothing', async t => {
+  const live = fixture('rolling-late'); t.after(() => live.stream.close()); await live.stream.connect();
+  const prefix = fixture('rolling-late', { prefixLock: true }); t.after(() => prefix.stream.close()); await prefix.stream.connect();
+  let liveAt = 0; let prefixAt = 0;
+  for (let s = 1; s <= 12 && !(liveAt && prefixAt); s++) {
+    await live.speak(1); await prefix.speak(1);
+    if (!liveAt && finals(live.events).length) liveAt = s;
+    if (!prefixAt && finals(prefix.events).length) prefixAt = s;
+  }
+  assert(prefixAt > 0 && prefixAt <= liveAt, `${prefixAt} ${liveAt}`);
+  assert.equal(finals(prefix.events)[0]!.text, finals(live.events)[0]!.text);
+  const unstable = fixture('rolling-unstable', { prefixLock: true }); t.after(() => unstable.stream.close()); await unstable.stream.connect();
+  await unstable.speak(12);
+  assert.equal(finals(unstable.events).length, 0);
+  assert.equal(live.failures() + prefix.failures() + unstable.failures(), 0);
 });
