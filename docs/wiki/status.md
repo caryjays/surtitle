@@ -1,6 +1,6 @@
 # Status
 
-Verified: 2026-11-27 · Sources: none
+Verified: 2026-11-28 · Sources: none
 
 This is the handoff page. Rewrite it at the end of every session; `pnpm docs:check` warns when it is older than 14 days. Personal observations belong in `private/`, technical ones here. Measurements are in the linked log entries.
 
@@ -93,11 +93,11 @@ Roadmap stage 4 has started. `ko` has a profile scored by character and written 
 
 ## Housekeeping
 
-The work on French, Italian and Portuguese is merged into `main` and pushed. The Chinese and Korean work, with the translator series in both pairs, is on `main` and pushed. The work of 2026-11-26 and 2026-11-27, the shared encoder pass, its experiments and the gate runs that followed, is on the local branch `speed-session`: not merged, not pushed. Dates in the docs follow the Mac's clock; see [the corrections](../log/2026-11-15-docs-corrections.md). The repository is public on GitHub. Personal context lives in the ignored `private/` overlay, and the leak scan runs inside `pnpm check`. Dev dependencies `typescript`, `esbuild` and `@types/node` are behind by major versions; not urgent.
+The work on French, Italian and Portuguese is merged into `main` and pushed. The Chinese and Korean work, with the translator series in both pairs, is on `main` and pushed. The work of 2026-11-26 and 2026-11-27, the shared encoder pass, its experiments and the gate runs that followed, is merged into `main` and pushed, by the maintainer's decision of 2026-11-28. Dates in the docs follow the Mac's clock; see [the corrections](../log/2026-11-15-docs-corrections.md). The repository is public on GitHub. Personal context lives in the ignored `private/` overlay, and the leak scan runs inside `pnpm check`. Dev dependencies `typescript`, `esbuild` and `@types/node` are behind by major versions; not urgent.
 
 ## Next session
 
-From the sessions of 2026-11-26 and 2026-11-27, for the maintainer: whether `speed-session` merges into `main`; whether the Japanese limit accepted on 2026-11-11 still covers the gate's failure now that a second talk carries part of it, or the loss on that talk is taken up, which is recognition work the tuning pause covers; whether the Spanish gate run stands with ten minutes of outside load; whether `--prefix-lock` goes live, for nothing to 0.2 s at the median; and the two questions on detection under open problem 2. A microphone session with the shared pass has not run.
+From the sessions of 2026-11-26 and 2026-11-27, for the maintainer: whether the Japanese limit accepted on 2026-11-11 still covers the gate's failure now that a second talk carries part of it, or the loss on that talk is taken up, which is recognition work the tuning pause covers; whether the Spanish gate run stands with ten minutes of outside load; whether `--prefix-lock` goes live, for nothing to 0.2 s at the median; and the two questions on detection under open problem 2. A microphone session with the shared pass has not run.
 
 A review of all eight pairs on 2026-11-23 left one decision: whether the local translator asks again without context when its reply repeats a context row; see [the review](../log/2026-11-23-language-pair-review.md). The offline smoke passes in all eight pairs with term sets and its stricter check. For Chinese: the maintainer's decision on the held-out failure, accepted as a limit of the joined lectures or met with held-out Mandarin that has natural pauses, and on Cantonese shown as Chinese. For Korean: whether the joined held-out talks are enough. For Korean translations: a native reader's look at the joined particles and the guarded rows, and whether a counter after a number, `2 월`, is joined too. For Japanese: translations now show with no space between a Latin word or number and the Japanese beside it, by the maintainer's decision of 2026-11-26 ([the log](../log/2026-11-26-japanese-spacing.md)); it has not been seen on a microphone session or by a Japanese reader, and Chinese keeps the same space. For term sets: the operator page's glossary selector looked at in a browser; a native reader's check of the example set's forms outside Japanese; a first private set with `heard` spellings tried on a microphone. The general list follows.
 
